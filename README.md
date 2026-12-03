@@ -1041,3 +1041,97 @@ sequenceDiagram
 | События Kafka, сессии           | MirrorMaker 2                              | Асинхронно               | ~1 с             |
 | `user_orders`, `user_feed`      | Встроенная репликация Cassandra            | Асинхронно, `LOCAL_QUORUM` | <1 с          |
 | Медиа                           | Копия в другой ДЦ                    | Асинхронно               | Не более нескольких минут   |
+
+## 11. Список серверов
+
+### Конфигурация Датацентра
+
+У нас во все трех датацентрах размещено одинаковое оборудование. Берем collocation (размещение в арендованных стойках) со своими серверами.
+
+<!-- RAM will bankrupt us -->
+
+| Роль | На ДЦ | Ядра / RAM | Диски под данные | Сервисы |
+| ---- | ----- | ---------- | ---------------- | ------- |
+| Балансировка L4 | 2 | 8 / 32 GB | — | LVS, BGP |
+| Балансировка L7 | 3 | 16 / 64 GB | Один 960 GB NVMe для кэша | nginx, TLS, кэш |
+| Kubernetes Master | 3 | 8 / 32 GB | — | API server, scheduler, controller manager, etcd |
+| Kubernetes Worker | 4 | 32 / 128 GB | — | ingress, API, фоновые задачи, мониторинг |
+| PostgreSQL | 4 | 32 / 256 GB | Два по 7.68 TB NVMe (RAID 1) | Шарды и реплики PostgreSQL, Patroni, pgBackRest |
+| Остальные БД и Kafka | 4 | 48 / 384 GB | Четыре по 7.68 TB NVMe (RAID 10) | Redis, Cassandra, OpenSearch, Kafka, ClickHouse |
+| Объектное хранилище | 12 | 16 / 64 GB | Два по 3.84 TB NVMe (OSD) | Ceph |
+| Всего | 32 | 728 / 4192 GB | | |
+
+Под операционные системы просто берем два небольших SSD с зеркалом. У нас будет 7 Gbit/s трафика с запасом, а значит лего хватит два подключения по 10 Gbit/s на центр. Так как все наши сервера по размеру будут примерно 1–2U, должно хватить двуть стоек по 42U (даже с двумя коммутаторами и BGP). Заложим примерно 9 kW на датацентр[^hw-power]. На три ДЦ у нас будет 96 серверов на шести стойках.
+
+[^hw-power]: [Uptime Institute Global Data Center Survey 2026](https://uptimeinstitute.com/uptime_assets/77a6191bef6c85cb4ac9bfb169ddc313cae517030b48709697b1f80bc10edc90-uptime-institute-global-data-center-survey-results-2026.pdf)
+
+### Kubernetes
+
+Для k8s делаем один кластер на датацентр. В таблицах указаны стартовые `requests` на контейнер и количество экземпляров в одном ДЦ.
+
+| Контейнер | Экземпляров | CPU | RAM, GB |
+| --------- | ----------: | --: | -------: |
+| F5 NGINX Ingress Controller | 3–6 | 1 | 1 |
+| `auth`, `events`, `search`, `feed` | 3–6 | 1 | 1 |
+| `queue`, `checkout` | 3–6 | 2 | 2 |
+| `reviews`, `my-orders`, `payments`, `media` | 2–3 | 0,5 | 0,5 |
+| `updater`, `recommender`, Debezium, MirrorMaker 2 | 2 | 1 | 2 |
+| `hold-remover`, OpenTelemetry Collector | 2 | 0,5 | 0,5 / 1 соответственно |
+| PgBouncer, HAProxy | 2 | 0,25 | 0,25 |
+| Prometheus | 2 | 2 | 8 |
+| Grafana, Alertmanager | 2 | 0,25 | 0,5 |
+
+С хранилищем:
+
+| Контейнер | Экземпляров | CPU | RAM, GB | Диск на экземпляр |
+| --------- | ----------: | --: | -------: | ----------------- |
+| PostgreSQL + Patroni (продажи) | 12 | 4 | 16 | 1.5 TB |
+| PostgreSQL + Patroni (остальное) | 4 | 2 | 8 | 750 GB |
+| pgBackRest | 1 sidecar на instance PostgreSQL | 0,25 | 0,5 | — |
+| Redis (сессии) | 3 | 2 | 24 | 100 GB |
+| Redis (очередь и доступность) | 2 | 4 | 96 | 250 GB (AOF) |
+| Redis Sentinel | 3 | 0,25 | 0,25 | — |
+| Cassandra | 3 | 6 | 32 | 2,6 TB |
+| OpenSearch | 3 | 4 | 24 | 200 GB |
+| Kafka | 3 | 4 / 0,5 | 16 | 1 TB / 20 GB |
+| ClickHouse | 2 | 8 / 0,5 | 32 | 4 TB / 20 GB |
+| Ceph OSD | 24 | 2 | 6 | 3,84 TB |
+| Ceph MON / MGR / RGW | 3 / 2 / 2 | 1 / 1 / 2 | 2 / 2 / 4 | 50 GB на MON |
+
+### Расходы
+
+Покупка серверов, сопотствующего оборудования и сервисов обойдется в \$1–1.5 млн. Закладываем \$7–10 тысяч на обычный сервер, \$8–12 тысяч на сервер Ceph и \$18–24 тысяч на сервера базы данных (цены на диски в 2026...). Еще закладываем \$100,000 на сетевое оборудование и т.д. Срок эксплуатации предполагаем 4 года.
+
+[^hw-servers]: Ориентиры для серверов: [Supermicro Rackmount Servers](https://store.supermicro.com/us_en/systems/rackmount.html?cat=165&system_gpu_model=1906&system_processor=1823), [Dell PowerEdge R7615](https://www.dell.com/en-us/shop/dell-poweredge-servers/poweredge-r7615/spd/poweredge-r7615/pe_r7615_tm_vi_vp_sb).
+
+| Расход | В месяц |
+| ------ | ------ |
+| Шесть стоек с питанием и охлаждением | $15–20 тыс.[^hw-colo] |
+| Интернет-транзит и защищенные каналы между ДЦ | $7–15 тыс. |
+| Поддержка оборудования, работы на площадке и GeoDNS | $2–5 тыс. |
+| Внешнее хранилище резервного копирования и архива с Object Lock | $1–3 тыс. |
+| Всего | $25–45 тыс. |
+| Всего (С учетом стоимости оборудования за 4 года) | $45–75 тыс. |
+| Cloudflare Enterprise | По коммерческому договору...[^hw-cloudflare] |
+
+[^hw-colo]: [Watt & Rack — опубликованные цены на колокацию](https://wattandrack.com/colocation/cost-calculator/).
+[^hw-cloudflare]: [Корпоративные пакеты Cloudflare Externa](https://www.cloudflare.com/plans/enterprise/).
+
+### Сравнение с AWS
+
+Для AWS берем три региона — Northern Virginia, Ohio и Oregon (максимально близко к выбраным ДЦ, на юге центральной части страны у AWS ДЦ нет). Базы данных и Kafka по-прежнему администрируем сами. EKS заменяет серверы управления, S3 заменяет Ceph. Для входящего трафика используем NLB и nginx, GeoDNS строим на Route 53. В каждом регионе берем четыре `m7a.8xlarge` под приложения, четыре `r7a.8xlarge` под PostgreSQL, четыре `r7a.12xlarge` под остальные БД и Kafka и три `m7a.4xlarge` под nginx (близко к серверам, которые мы бы делали сами, везде Epyc 4 поколения). Оценку делаем через цены On-Demand для Northern Virginia.[^hw-ec2]
+
+| Расход | В месяц |
+| ------ | ------ |
+| EC2, 45 instance + три EKS cluster | ~$76 тыс. |
+| EBS gp3, около 115 TB с резервом | $9–11 тыс. |
+| S3, около 100 ТБ с копиями, запросами и репликацией | $3–5 тыс. |
+| Трафик в интернет с origin | ~$51 тыс. |
+| NLB, Route 53 и трафик между регионами | $7–12 тыс. |
+| Резервное копирование и архив с Object Lock | $1–3 тыс. |
+| Всего (снова без CDN) | ~$147–158 тыс. |
+
+Мы тратим много денег на сеть: ~957 ТБ/месяц исходящего трафика (29.4 $\cdot$ 30 = 882 TB API и 2.5 $\cdot$ 30 = 75 ТБ промахов CDN). При объеме трафика выше 500 TB AWS просят обратиться за индивидуальной ценой, так что по-факту может выйти чуть меньше \$51 тысяч.[^hw-aws-pricing] В итоге colocation в любом случае стоит в несколько раз меньше.
+
+[^hw-ec2]: [Amazon EC2 M7a](https://aws.amazon.com/ec2/instance-types/m7a/), [Amazon EC2 R7a](https://aws.amazon.com/ec2/instance-types/r7a/); [ставки M7a](https://www.economize.cloud/resources/aws/pricing/ec2/family/m7a/) и [ставки R7a](https://www.economize.cloud/resources/aws/pricing/ec2/family/r7a/).
+[^hw-aws-pricing]: Тарифы [EC2 и исходящего трафика](https://aws.amazon.com/ec2/pricing/on-demand/), [EKS](https://aws.amazon.com/eks/pricing/), [EBS](https://aws.amazon.com/ebs/pricing/), [S3](https://aws.amazon.com/s3/pricing/), [Elastic Load Balancing](https://aws.amazon.com/elasticloadbalancing/pricing/) и [Route 53](https://aws.amazon.com/route53/pricing/).
