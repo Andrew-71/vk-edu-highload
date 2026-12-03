@@ -1057,7 +1057,7 @@ sequenceDiagram
 | Kubernetes Master | 3 | 8 / 32 GB | — | API server, scheduler, controller manager, etcd |
 | Kubernetes Worker | 4 | 32 / 128 GB | — | ingress, API, фоновые задачи, мониторинг |
 | PostgreSQL | 4 | 24 / 128 GB | Два по 7.68 TB NVMe (RAID 1) | Шарды и реплики PostgreSQL, Patroni, pgBackRest |
-| Остальные БД и Kafka | 4 | 48 / 384 GB | Четыре по 7.68 TB NVMe (RAID 10) | Redis, Cassandra, OpenSearch, Kafka, ClickHouse |
+| Остальные БД и Kafka | 4 | 32 / 256 GB | Четыре по 7.68 TB NVMe (RAID 10) | Redis, Cassandra, OpenSearch, Kafka, ClickHouse |
 | Объектное хранилище | 12 | 16 / 64 GB | Два по 3.84 TB NVMe (OSD) | Ceph |
 | Всего | 32 | 728 / 4192 GB | | |
 
@@ -1094,7 +1094,7 @@ sequenceDiagram
 | Redis (очередь и доступность) | 2 | 4 | 96 | 250 GB (AOF) |
 | Redis Sentinel | 3 | 0,25 | 0,25 | — |
 | Cassandra | 3 | 6 | 32 | 2,6 TB |
-| OpenSearch | 3 | 4 | 24 | 200 GB |
+| OpenSearch | 3 | 4 | 16 | 200 GB |
 | Kafka | 3 | 4 / 0,5 | 16 | 1 TB / 20 GB |
 | ClickHouse | 2 | 8 / 0,5 | 32 | 4 TB / 20 GB |
 | Ceph OSD | 24 | 2 | 6 | 3,84 TB |
